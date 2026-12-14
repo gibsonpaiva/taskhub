@@ -9,7 +9,7 @@ clique no painel do Supabase). Siga na ordem.
 
 No **SQL Editor** do Supabase, execute o arquivo:
 ```
-ADICIONAR_PUSH_NOTIFICATIONS.sql
+sql/ADICIONAR_PUSH_NOTIFICATIONS.sql
 ```
 Isso cria a tabela `push_subscriptions` (onde ficam guardados os "endereços" de push de
 cada aparelho) com as permissões corretas.

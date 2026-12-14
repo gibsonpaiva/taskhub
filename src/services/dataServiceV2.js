@@ -424,7 +424,7 @@ class DataServiceV2 {
   async deleteTask(taskId) {
     // Exclusão "de leve" (preenche deleted_at) feita por uma função no banco.
     // Um UPDATE direto é recusado pela RLS, que esconde linhas excluídas e checa a linha nova.
-    // A função é criada por CORRIGIR_EXCLUSAO_TAREFAS.sql.
+    // A função é criada por sql/CORRIGIR_EXCLUSAO_TAREFAS.sql.
     const { data: deleted, error } = await supabase.rpc('soft_delete_task', { p_task_id: taskId });
 
     if (error) {
@@ -432,7 +432,7 @@ class DataServiceV2 {
       const missing = error.code === 'PGRST202' || /soft_delete_task/i.test(error.message || '');
       throw new Error(
         missing
-          ? 'Falta criar a função de exclusão no Supabase. Rode o arquivo CORRIGIR_EXCLUSAO_TAREFAS.sql.'
+          ? 'Falta criar a função de exclusão no Supabase. Rode o arquivo sql/CORRIGIR_EXCLUSAO_TAREFAS.sql.'
           : 'Não foi possível excluir a tarefa.'
       );
     }

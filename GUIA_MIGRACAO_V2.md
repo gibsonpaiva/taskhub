@@ -42,7 +42,7 @@ Execute o arquivo `SUPABASE_SCHEMA_V2.sql` completo no SQL Editor.
 
 ```sql
 -- Executar todo o conteúdo de SUPABASE_SCHEMA_V2.sql
--- (Arquivo está na raiz do projeto)
+-- (Arquivo está na pasta sql/)
 ```
 
 **Verificar se criou:**
@@ -65,7 +65,7 @@ Execute o arquivo `MIGRAR_DADOS_V2.sql`:
 
 ```sql
 -- Executar todo o conteúdo de MIGRAR_DADOS_V2.sql
--- (Arquivo está na raiz do projeto)
+-- (Arquivo está na pasta sql/)
 ```
 
 **O script vai:**

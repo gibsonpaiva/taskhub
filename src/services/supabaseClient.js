@@ -1,7 +1,7 @@
 // =============================================================================
 // CLIENTE SUPABASE ÚNICO (compartilhado por dados e autenticação)
 // A chave "publishable" é feita para ficar no navegador. A proteção real dos dados
-// vem das políticas RLS (veja SUPABASE_AUTH_SETUP.sql).
+// vem das políticas RLS (veja sql/SUPABASE_AUTH_SETUP.sql).
 // =============================================================================
 
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
