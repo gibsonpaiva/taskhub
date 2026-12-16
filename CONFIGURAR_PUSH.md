@@ -1,106 +1,154 @@
-# 🔔 Notificações Push — Guia de configuração
+# 🔔 Notificações e lembretes de prazo — Guia de configuração
 
-Esse recurso tem partes que só você consegue fazer (variáveis de ambiente na Vercel,
-clique no painel do Supabase). Siga na ordem.
+Este recurso tem partes que só você consegue fazer (SQL e Cron no Supabase, variáveis na
+Vercel, ativar no celular). Siga na ordem.
+
+## Como funciona
+
+```
+Tarefa criada ou alterada ──► gatilhos do banco ──► tabela notifications
+                                                     (central do sino + fila de lembretes)
+
+Supabase Cron (a cada minuto) ─► publica lembretes que chegaram na hora
+                              └► se houver push pendente: chama a Vercel
+                                 (/api/dispatch-due-notifications)
+
+Webhook "tarefa nova" ─► Vercel (/api/notify-task-created)
+
+Vercel ─► envia o Web Push só aos aparelhos do destinatário ─► Service Worker ─► aparelho
+```
+
+- **Tarefa nova:** todos recebem (na central e, se o aparelho estiver ativado, por push).
+- **Lembretes:** 1 hora e 30 minutos antes do prazo, **somente para o responsável atual**.
+  Não há lembrete para tarefa concluída, excluída ou cujo horário do lembrete já passou.
+- Alterar o prazo ou o responsável cancela os lembretes pendentes e cria novos. Os que já
+  chegaram continuam na central. Reabrir uma tarefa cria só os lembretes que ainda estão no futuro.
+- Todos os prazos usam o horário de **Brasília** (America/Sao_Paulo).
+- A central do sino guarda 30 dias (máximo 100 por pessoa) e funciona mesmo sem push ativado.
 
 ---
 
-## 1. Rodar o SQL no Supabase
+## 1. Rodar o SQL no Supabase (nesta ordem)
 
-No **SQL Editor** do Supabase, execute o arquivo:
-```
-sql/ADICIONAR_PUSH_NOTIFICATIONS.sql
-```
-Isso cria a tabela `push_subscriptions` (onde ficam guardados os "endereços" de push de
-cada aparelho) com as permissões corretas.
+No **SQL Editor** do Supabase:
+
+1. `sql/ADICIONAR_PUSH_NOTIFICATIONS.sql` — só se a tabela `push_subscriptions` ainda não existir.
+2. `sql/ADICIONAR_LEMBRETES_NOTIFICACOES.sql` — cria a central, os lembretes, a identidade
+   `users.auth_user_id`, o prazo `tasks.deadline_at` e **corrige as permissões** de
+   `push_subscriptions` (antes, qualquer pessoa logada podia ver e apagar as inscrições de todos).
+   Pode rodar mais de uma vez; não apaga dados.
+3. Depois, o agendamento (passo 3 abaixo).
+
+> ⚠️ O app local (`localhost`) e a Vercel usam o **mesmo** Supabase. Rode o SQL na hora de
+> publicar o código novo (o app antigo continua funcionando, mas sem a central e os lembretes).
+
+**Não rode de novo** `SUPABASE_SCHEMA_V2_CORRIGIDO.sql`: ele recria políticas públicas.
 
 ---
 
-## 2. Configurar as variáveis de ambiente na Vercel
+## 2. Variáveis de ambiente na Vercel
 
-No painel do seu projeto na Vercel → **Settings → Environment Variables**, adicione:
+Em **Settings → Environment Variables** (ambiente **Production**), confira/adicione:
 
-| Nome | Valor | Onde pegar |
+| Nome | Para que serve | Onde pegar |
 |---|---|---|
-| `VAPID_PUBLIC_KEY` | `BLpvKySHWtp_2c012E3vemy7hk_vIAxc5h3XwKRx_K60Ls61w256ts-M2BInpjowgpwd5XEFx9nZArI4Rx_dTxY` | já está no `.env` local |
-| `VAPID_PRIVATE_KEY` | **veja o `.env` local** (chave secreta — nunca comitar o valor real no Git) | já está no `.env` local — **nunca** exponha no navegador |
-| `VAPID_SUBJECT` | `mailto:gibson.paiva@taskhub.app` (ou outro e-mail seu) | livre |
-| `SUPABASE_URL` | `https://yotlwfbkxwaqviqzgtkt.supabase.co` | já usado no projeto |
-| `SUPABASE_SECRET_KEY` | **veja o `.env` local** | Supabase → Settings → API |
-| `WEBHOOK_SECRET` | **veja o `.env` local** (chave secreta — nunca comitar o valor real no Git) | já está no `.env` local |
+| `VAPID_PUBLIC_KEY` | chave pública do push | `.env` local (a mesma que está em `src/services/pushNotifications.js`) |
+| `VAPID_PRIVATE_KEY` | chave privada do push | `.env` local. **Segredo: nunca no Git nem no navegador** |
+| `VAPID_SUBJECT` | `mailto:` de contato | livre |
+| `SUPABASE_URL` | endereço do projeto | Supabase → Settings → API |
+| `SUPABASE_SECRET_KEY` | chave de servidor | Supabase → Settings → API. **Segredo** |
+| `WEBHOOK_SECRET` | protege o webhook de tarefa nova | `.env` local. **Segredo** |
+| `CRON_SECRET` | protege o envio dos lembretes (**novo**) | invente um valor longo: `openssl rand -hex 32`. **Diferente do `WEBHOOK_SECRET`** |
 
-> As chaves acima já foram geradas especificamente para o seu projeto — é só copiar.
-> Depois de configurar, faça um novo deploy (ou clique em "Redeploy") para elas valerem.
+Depois de salvar, faça um **Redeploy** (as variáveis só valem no deploy seguinte).
 
 ---
 
-## 3. Configurar o Database Webhook no Supabase
+## 3. Agendar os lembretes (Supabase Cron)
 
-No painel do Supabase → **Database → Webhooks** → **Create a new hook**:
+O plano gratuito da Vercel só permite cron **uma vez por dia**. Por isso quem agenda é o
+Supabase, que roda **a cada minuto**; a Vercel só envia os pushes.
 
-- **Name:** `notify-task-created`
-- **Table:** `tasks`
-- **Events:** marque somente `Insert`
-- **Type:** `HTTP Request`
-- **Method:** `POST`
+1. No SQL Editor, guarde no **Vault** a URL e o segredo (use os SEUS valores; o segredo é o
+   mesmo `CRON_SECRET` da Vercel). Os comandos estão comentados no passo 2 de
+   `sql/AGENDAR_LEMBRETES_CRON.sql`.
+2. Rode `sql/AGENDAR_LEMBRETES_CRON.sql`. Ele ativa `pg_cron` e `pg_net`, cria o job por
+   minuto e a limpeza diária (30 dias / 100 por pessoa).
+
+Nenhum valor secreto fica escrito nos arquivos do projeto.
+
+---
+
+## 4. Database Webhook de tarefa nova (já existe)
+
+O webhook **`notify_task_created`** (tabela `tasks`, evento `Insert`, método `POST`) continua
+necessário e **não deve ser duplicado**:
+
 - **URL:** `https://SEU-DOMINIO.vercel.app/api/notify-task-created`
-  (troque `SEU-DOMINIO` pela URL real depois do deploy)
-- **HTTP Headers:** adicione
-  - Nome: `x-webhook-secret`
-  - Valor: **o mesmo `WEBHOOK_SECRET` que você colocou na Vercel** (veja seu `.env` local)
+- **Cabeçalho:** `x-webhook-secret` com o mesmo valor de `WEBHOOK_SECRET` da Vercel.
 
-Salve. A partir daqui, toda vez que uma linha nova entrar na tabela `tasks`, o Supabase
-chama sua função na Vercel automaticamente.
+Agora ele só dispara o envio; a notificação em si já foi criada pelo banco.
 
 ---
 
-## 4. Deploy na Vercel
+## 5. Ativar no celular / computador
 
-```bash
-git add .
-git commit -m "Adiciona notificações push (PWA)"
-git push
+1. **iPhone:** abra o TaskHub no **Safari**, toque em **Compartilhar → Adicionar à Tela de Início**
+   e abra o TaskHub **pelo ícone** (iOS 16.4 ou mais novo). Em outros navegadores o iPhone não recebe push.
+2. Toque no **sino 🔔** no topo e, no rodapé do painel, ligue **Notificações neste aparelho**
+   e aceite a permissão.
+3. Repita em cada aparelho (cada pessoa ativa o seu).
+
+Dentro do iPhone, confira também **Ajustes → Notificações → TaskHub** (e, se usar o
+WhatsApp/outros, o foco/Não perturbe do sistema).
+
+> Depois desta atualização, reative o push uma vez em cada aparelho se o rodapé do painel
+> mostrar "Desativadas". O app confere sozinho se o servidor ainda conhece o aparelho e
+> regrava a inscrição quando preciso.
+
+---
+
+## 6. Conferir se está funcionando
+
+**Lembretes agendados** (no SQL Editor, sem expor segredos):
+
+```sql
+select kind, scheduled_for, published_at, cancelled_at, push_processed_at
+  from public.notifications
+ where kind in ('deadline_60', 'deadline_30')
+ order by scheduled_for desc limit 20;
 ```
-A Vercel detecta o `package.json` e instala `web-push` e `@supabase/supabase-js`
-automaticamente para a função em `/api/notify-task-created.js`.
 
----
+**Cron rodando** (uma linha por minuto, `succeeded`):
 
-## 5. No iPhone
+```sql
+select status, return_message, start_time
+  from cron.job_run_details order by start_time desc limit 10;
+```
 
-1. Abra o link do TaskHub **no Safari** (precisa ser o Safari, não funciona em outro navegador no iPhone)
-2. Toque em **Compartilhar** → **Adicionar à Tela de Início**
-3. Abra o TaskHub **pelo ícone da tela de início** (não pelo Safari)
-4. Toque no sininho 🔔 no canto superior direito e aceite a permissão de notificação
-5. Repita nos dois iPhones (cada pessoa ativa a sua)
+**Chamadas à Vercel** (200 = ok; 401 = `CRON_SECRET` diferente do Vault; 500 = variável faltando):
 
-Pré-requisito: iOS 16.4 ou mais novo.
+```sql
+select id, status_code, timed_out, error_msg, created, left(content, 200) as content
+  from net._http_response order by created desc limit 10;
+```
 
----
+Não consulte nem compartilhe a coluna `headers` (pode conter segredos).
 
-## 6. Testar
-
-Crie uma tarefa nova no TaskHub (em qualquer um dos celulares ou no computador).
-Em poucos segundos, uma notificação "Nova tarefa criada" deve aparecer nos dois
-iPhones que ativaram o sininho — mesmo com o app fechado.
-
-### Se não chegar notificação, verifique nesta ordem:
-1. **Supabase → Database → Webhooks** → clique no webhook → veja o histórico de chamadas (deve mostrar status 200)
-2. **Vercel → seu projeto → Functions → Logs** → veja se a função rodou e se há erro
-3. Confirme que as variáveis de ambiente foram salvas e que você fez um novo deploy depois de adicioná-las
-4. No iPhone, confira em **Ajustes → TaskHub → Notificações** se está permitido
+### Se algo não chegar, nesta ordem
+1. **Central vazia / mensagem "Falta aplicar o SQL"** → rode o passo 1.
+2. **Lembrete na central, mas sem push** → o aparelho está desativado no rodapé do painel, a
+   permissão foi negada, ou (no iPhone) o app não foi aberto pelo ícone da Tela de Início.
+3. **Nenhum lembrete criado** → a tarefa não tem prazo válido, já passou do horário do aviso,
+   está concluída/excluída, ou o prazo é um texto antigo ("Hoje, 18:00"); edite o prazo.
+4. **Cron sem execuções** → passo 3. **401 na Vercel** → `CRON_SECRET` diferente do Vault.
+5. **Tarefa nova sem push** → webhook do Supabase (URL e `x-webhook-secret`) e variáveis da Vercel.
 
 ---
 
 ## O que já está pronto no código
-- `manifest.json` + ícones em `/img/icon-192.png` e `/img/icon-512.png`
-- `sw.js` — Service Worker que recebe o push e abre a tarefa certa ao tocar
-- `src/services/pushNotifications.js` — pede permissão e salva a inscrição
-- Botão do sino no cabeçalho (`src/components/Header.js`)
-- `api/notify-task-created.js` — função que envia o push
-- Tudo isso já está no código; falta só você fazer os passos 1 a 5 acima.
-
-## Próximo passo natural (não incluído ainda)
-Alerta de "tarefa perto do prazo" rodando periodicamente (GitHub Actions ou
-cron-job.org chamando uma nova função a cada X minutos). A base de push já construída
-aqui serve para isso sem precisar refazer nada — é só decidir a frequência quando quiser.
+- `manifest.json` e `sw.js` — instalável; recebe o push, atualiza o sino das abas abertas e abre a tarefa certa.
+- `src/components/NotificationCenter.js` — central do sino.
+- `src/services/pushNotifications.js` — ativa/desativa o push e confere o estado real (navegador + servidor).
+- `api/notify-task-created.js`, `api/dispatch-due-notifications.js`, `api/_lib/push.js` — envio.
+- `sql/ADICIONAR_LEMBRETES_NOTIFICACOES.sql`, `sql/AGENDAR_LEMBRETES_CRON.sql` — banco e agendamento.

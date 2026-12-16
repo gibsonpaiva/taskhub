@@ -9,7 +9,7 @@ const inputCls =
   'w-full text-xs px-3 py-2 rounded-lg border border-slate-200 bg-white focus:outline-none focus:border-slate-400';
 const labelCls = 'text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1';
 
-export function renderNewTaskModal({ users, currentUser }) {
+export function renderNewTaskModal({ users, currentUser, defaults = {} }) {
   return `
     <div class="fixed inset-0 z-50 flex items-center justify-center p-3 modal-backdrop bg-slate-900/40">
       <div class="modal-window bg-white w-full max-w-lg max-h-[92vh] rounded-2xl shadow-floating flex flex-col overflow-hidden">
@@ -23,7 +23,7 @@ export function renderNewTaskModal({ users, currentUser }) {
         <form id="form-new-task" class="p-5 overflow-y-auto space-y-4">
           <div>
             <label class="${labelCls}">Título *</label>
-            <input type="text" name="title" id="new-task-title" required autocomplete="off" class="${inputCls} !text-sm font-semibold" />
+            <input type="text" name="title" id="new-task-title" required autocomplete="off" value="${escapeHtml(defaults.title || '')}" class="${inputCls} !text-sm font-semibold" />
           </div>
 
           <div class="grid grid-cols-3 gap-3">
@@ -40,8 +40,8 @@ export function renderNewTaskModal({ users, currentUser }) {
               </select>
             </div>
             <div>
-              <label class="${labelCls}">Prazo</label>
-              <input type="datetime-local" name="deadline" value="${defaultDeadlineValue()}" class="${inputCls} font-mono cursor-pointer" />
+              <label class="${labelCls}" for="new-task-deadline">Prazo (Brasília) *</label>
+              <input type="datetime-local" name="deadline" id="new-task-deadline" required value="${defaultDeadlineValue()}" class="${inputCls} font-mono cursor-pointer" />
             </div>
           </div>
 

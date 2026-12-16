@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { escapeHtml } from '../utils/markdown.js';
-import { formatDateTime, timeAgo, toDeadlineInputValue } from '../utils/dateUtils.js';
+import { formatDateTime, timeAgo, toTaskDeadlineInput } from '../utils/dateUtils.js';
 
 const STATUSES = ['Não Iniciada', 'Em Andamento', 'Bloqueada / Aguardando', 'Concluída'];
 const PRIORITIES = ['Crítica', 'Alta', 'Média', 'Baixa'];
@@ -23,7 +23,7 @@ export function renderTaskDetailModal({ task, users, currentUser }) {
   const doneCount = task.checklist.filter((c) => c.done).length;
   const total = task.checklist.length;
   const percent = total ? Math.round((doneCount / total) * 100) : 0;
-  const deadlineValue = toDeadlineInputValue(task.deadline);
+  const deadlineValue = toTaskDeadlineInput(task);
   const legacyDeadline = !!task.deadline && !deadlineValue; // texto antigo que não é uma data
   const creator = users.find((u) => u.id === task.createdById);
   const creatorName = creator ? creator.name : task.createdById ? 'Usuário removido' : 'Migração do sistema';
@@ -76,8 +76,8 @@ export function renderTaskDetailModal({ task, users, currentUser }) {
               </select>
             </div>
             <div>
-              <label class="${labelCls}">Prazo</label>
-              <input type="datetime-local" value="${escapeHtml(deadlineValue)}" data-field="deadline" data-task-id="${task.id}" class="${inputCls} font-mono cursor-pointer" />
+              <label class="${labelCls}">Prazo (Brasília)</label>
+              <input type="datetime-local" value="${escapeHtml(deadlineValue)}" data-field="deadline" data-task-id="${task.id}" required class="${inputCls} font-mono cursor-pointer" />
               ${legacyDeadline ? `<span class="text-[10px] text-slate-400 block mt-0.5 truncate" title="${escapeHtml(task.deadline)}">Antes: ${escapeHtml(task.deadline)}</span>` : ''}
             </div>
             <div class="col-span-1 sm:col-span-2">

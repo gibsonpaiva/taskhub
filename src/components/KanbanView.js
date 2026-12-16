@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { escapeHtml } from '../utils/markdown.js';
-import { formatDeadline } from '../utils/dateUtils.js';
+import { formatTaskDeadline } from '../utils/dateUtils.js';
 
 const BLOCKED = 'Bloqueada / Aguardando';
 
@@ -124,9 +124,8 @@ export function renderKanbanView({ state, currentUser, filters = {}, viewMode = 
     <button
       data-action="set-quick-filter"
       data-filter="${id}"
-      class="px-2.5 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-        quick === id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200/70'
-      }"
+      data-active="${quick === id}"
+      class="pill-item px-2.5 py-1.5 rounded-lg text-xs font-bold shrink-0 text-slate-600 hover:bg-slate-200/70"
     >${label}</button>`;
 
   return `
@@ -153,7 +152,7 @@ export function renderKanbanView({ state, currentUser, filters = {}, viewMode = 
 
       <!-- Filtros -->
       <div class="no-print flex flex-wrap items-center gap-2">
-        <div class="flex items-center gap-1 overflow-x-auto">
+        <div class="pill-group flex items-center gap-1 overflow-x-auto" data-pill-group="quick">
           ${chip('all', `Todas <span class="font-mono opacity-70">${total}</span>`)}
           ${chip('mine', 'Minhas')}
           ${chip('urgent', 'Urgentes')}
@@ -181,15 +180,16 @@ export function renderKanbanView({ state, currentUser, filters = {}, viewMode = 
           />
         </div>
 
-        <div class="flex items-center bg-slate-200/70 p-0.5 rounded-lg shrink-0 ml-auto">
+        <div class="pill-group flex items-center bg-slate-200/70 p-0.5 rounded-lg shrink-0 ml-auto" data-pill-group="view">
           ${[
             ['kanban', 'columns-3', 'Quadro'],
             ['table', 'list', 'Lista'],
           ]
             .map(
               ([mode, icon, title]) => `
-            <button data-action="set-view-mode" data-mode="${mode}" title="${title}"
-              class="p-1.5 rounded-md ${viewMode === mode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'}">
+            <button data-action="set-view-mode" data-mode="${mode}" title="${title}" aria-label="${title}"
+              data-active="${viewMode === mode}"
+              class="pill-item p-1.5 rounded-md text-slate-500 hover:text-slate-900">
               <i data-lucide="${icon}" class="w-4 h-4"></i>
             </button>`
             )
@@ -238,7 +238,7 @@ function renderCard(task, users, currentUser) {
   const assignee = users.find((u) => u.id === task.assignedToId) || { name: 'Sem dono', initials: '--', avatarBg: 'from-slate-400 to-slate-500' };
   const total = task.checklist.length;
   const doneCount = task.checklist.filter((c) => c.done).length;
-  const meta = [task.system, formatDeadline(task.deadline)].filter(Boolean).map(escapeHtml).join(' · ');
+  const meta = [task.system, formatTaskDeadline(task)].filter(Boolean).map(escapeHtml).join(' · ');
 
   return `
     <article
@@ -327,7 +327,7 @@ function renderTable(tasks, users, currentUser) {
                           <td class="py-2.5 px-3 font-semibold text-blue-700">${t.client ? escapeHtml(t.client) : '-'}</td>
                           <td class="py-2.5 px-3 font-semibold text-slate-700">${escapeHtml(t.status)}</td>
                           <td class="py-2.5 px-3 text-slate-700">${escapeHtml(assignee ? assignee.name : '-')}</td>
-                          <td class="py-2.5 px-3 font-mono text-slate-600">${escapeHtml(formatDeadline(t.deadline) || '-')}</td>
+                          <td class="py-2.5 px-3 font-mono text-slate-600">${escapeHtml(formatTaskDeadline(t) || '-')}</td>
                           <td class="py-2.5 px-3 font-mono text-slate-500">${t.checklist.length ? `${doneCount}/${t.checklist.length}` : '-'}</td>
                           <td class="py-2.5 px-4 text-right">${quickActionButton(t, currentUser)}</td>
                         </tr>`;

@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { supabase } from './supabaseClient.js';
-import { formatDeadline } from '../utils/dateUtils.js';
+import { formatTaskDeadline, deadlineInputToIso, toTaskDeadlineInput, DEADLINE_TIMEZONE } from '../utils/dateUtils.js';
 
 const AVATAR_GRADIENTS = [
   'from-emerald-500 to-teal-600',
@@ -30,6 +30,12 @@ function taskNumber(code) {
   return m ? parseInt(m[1], 10) : null;
 }
 
+// A coluna tasks.deadline_at ainda não existe? (migração dos lembretes não aplicada)
+function isMissingDeadlineColumn(error) {
+  const text = `${error?.code || ''} ${error?.message || ''}`;
+  return /deadline_at|notification_revision/i.test(text) && /PGRST204|42703|column/i.test(text);
+}
+
 function newId(prefix) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -50,13 +56,25 @@ class DataServiceV2 {
     return { currentUser: this.currentUser, users: this.users };
   }
 
-  // Acha o perfil pelo e-mail do login; se não existir, cria um novo.
+  // Acha o perfil da conta logada. Prefere o vínculo forte (users.auth_user_id); se ele ainda
+  // não existir, usa o e-mail e pede ao banco para gravar o vínculo. Se não houver perfil, cria um.
+  // Funciona mesmo se a migração dos lembretes ainda não foi aplicada (sem a coluna, só o e-mail vale).
   async resolveProfile(authUser) {
     const email = (authUser?.email || '').trim().toLowerCase();
     if (!email) throw new Error('A conta não tem e-mail.');
 
+    const linked = this.users.find((u) => u.auth_user_id && u.auth_user_id === authUser.id);
+    if (linked) return linked;
+
     const existing = this.users.find((u) => (u.email || '').trim().toLowerCase() === email);
-    if (existing) return existing;
+    if (existing) {
+      if (!existing.auth_user_id) {
+        // Best effort: erro aqui (ex.: função ainda não criada) não pode impedir o login.
+        const { error: linkError } = await supabase.rpc('link_current_profile');
+        if (!linkError) existing.auth_user_id = authUser.id;
+      }
+      return existing;
+    }
 
     const rawName = authUser.user_metadata?.name || email.split('@')[0].replace(/[._-]+/g, ' ');
     const name = rawName
@@ -115,6 +133,7 @@ class DataServiceV2 {
       assignedToId: t.assigned_to_id,
       createdById: t.created_by_id,
       ticketNumber: t.ticket_number,
+      deadlineAt: t.deadline_at || null,
       blockedReason: t.blocked_reason,
       createdAt: t.created_at,
       updatedAt: t.updated_at,
@@ -206,6 +225,11 @@ class DataServiceV2 {
 
     const assignedToId = data.assignedToId || currentUser.id;
 
+    // Prazo obrigatório: data e hora na hora de Brasília ("AAAA-MM-DDTHH:mm").
+    const deadlineValue = String(data.deadline || '').trim();
+    const deadlineIso = deadlineInputToIso(deadlineValue);
+    if (!deadlineIso) throw new Error('Informe o prazo (data e hora).');
+
     const taskData = {
       id: newId('task'),
       title: (data.title || '').trim() || 'Nova tarefa',
@@ -217,7 +241,7 @@ class DataServiceV2 {
       client: data.client || '',
       ticket_number: data.ticketNumber || '',
       category: data.category || '',
-      deadline: data.deadline || '',
+      deadline: deadlineValue,
       assigned_to_id: assignedToId,
       created_by_id: currentUser.id,
       created_at: nowIso,
@@ -231,6 +255,7 @@ class DataServiceV2 {
     const MAX_ATTEMPTS = 8;
     let task = null;
     let nextNum = null;
+    let includeDeadlineAt = true;
 
     for (let attempt = 0; attempt < MAX_ATTEMPTS && !task; attempt++) {
       if (nextNum === null) {
@@ -245,7 +270,7 @@ class DataServiceV2 {
 
       const { data: inserted, error } = await supabase
         .from('tasks')
-        .insert([{ ...taskData, code: `TASK-${nextNum}` }])
+        .insert([{ ...taskData, ...(includeDeadlineAt ? { deadline_at: deadlineIso } : {}), code: `TASK-${nextNum}` }])
         .select()
         .single();
 
@@ -253,6 +278,10 @@ class DataServiceV2 {
         task = inserted;
       } else if (error.code === '23505' && /code/i.test(`${error.message} ${error.details || ''}`)) {
         nextNum += 1; // código já usado: tenta o seguinte
+      } else if (includeDeadlineAt && isMissingDeadlineColumn(error)) {
+        includeDeadlineAt = false; // migração dos lembretes ainda não aplicada: grava só o texto do prazo
+      } else if (error.code === '23514' && /prazo/i.test(error.message || '')) {
+        throw new Error('Informe o prazo (data e hora).');
       } else {
         console.error('Erro ao criar tarefa:', error);
         throw error;
@@ -311,18 +340,33 @@ class DataServiceV2 {
     };
 
     const dbField = fieldMap[field] || field;
-    const clean = field === 'title' ? value.trim() || task.title : value;
+    let clean = field === 'title' ? value.trim() || task.title : value;
 
-    if (task[field] === clean) return task;
+    // Prazo: precisa ter data e hora válidas (hora de Brasília). Nunca pode ficar vazio.
+    let deadlineIso = null;
+    if (field === 'deadline') {
+      clean = String(value || '').trim();
+      deadlineIso = deadlineInputToIso(clean);
+      if (!deadlineIso) throw new Error('O prazo precisa ter data e hora.');
+      if (toTaskDeadlineInput(task) === clean) return task;
+    } else if (task[field] === clean) {
+      return task;
+    }
 
     // Atualizar no banco
-    const { error } = await supabase
-      .from('tasks')
-      .update({ [dbField]: clean, updated_at: new Date().toISOString() })
-      .eq('id', taskId);
+    const patch = { [dbField]: clean, updated_at: new Date().toISOString() };
+    if (deadlineIso) patch.deadline_at = deadlineIso;
+    let { error } = await supabase.from('tasks').update(patch).eq('id', taskId);
+
+    // Migração dos lembretes ainda não aplicada: grava só o texto do prazo.
+    if (error && deadlineIso && isMissingDeadlineColumn(error)) {
+      delete patch.deadline_at;
+      ({ error } = await supabase.from('tasks').update(patch).eq('id', taskId));
+    }
 
     if (error) {
       console.error('Erro ao atualizar campo:', error);
+      if (error.code === '23514' && /prazo/i.test(error.message || '')) throw new Error('O prazo precisa ter data e hora.');
       throw new Error('Não foi possível salvar a alteração.');
     }
 
@@ -341,12 +385,23 @@ class DataServiceV2 {
         ticketNumber: 'Número do chamado',
         category: 'Categoria'
       };
-      const show = (v) => (field === 'deadline' ? formatDeadline(v) : v) || '-';
-      await this.log(
-        taskId,
-        'EDIÇÃO',
-        `${labels[field] || field} alterado de "${show(task[field])}" para "${show(clean)}".`
-      );
+      if (field === 'deadline') {
+        const before = formatTaskDeadline(task) || '-';
+        const after = formatTaskDeadline({ deadlineAt: deadlineIso, deadline: clean }) || '-';
+        await this.log(taskId, 'EDIÇÃO', `Prazo alterado de "${before}" para "${after}" (horário de Brasília).`, {
+          field: 'deadline',
+          timezone: DEADLINE_TIMEZONE,
+          before: { deadline: task.deadline || '', deadlineAt: task.deadlineAt || null },
+          after: { deadline: clean, deadlineAt: deadlineIso },
+        });
+      } else {
+        const show = (v) => v || '-';
+        await this.log(
+          taskId,
+          'EDIÇÃO',
+          `${labels[field] || field} alterado de "${show(task[field])}" para "${show(clean)}".`
+        );
+      }
     }
 
     return await this.getTaskById(taskId);
@@ -714,6 +769,284 @@ class DataServiceV2 {
         return acc;
       }, {})
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Central de notificações (sino). Criadas pelo banco; cada pessoa lê só as suas.
+  // As tabelas e funções vêm de sql/ADICIONAR_LEMBRETES_NOTIFICACOES.sql.
+  // ---------------------------------------------------------------------------
+  notificationsError(error, fallback) {
+    console.error(fallback, error);
+    if (['42P01', 'PGRST205', 'PGRST202', '42883'].includes(error?.code)) {
+      const err = new Error('Falta aplicar o SQL das notificações no Supabase (sql/ADICIONAR_LEMBRETES_NOTIFICACOES.sql).');
+      err.notMigrated = true;
+      return err;
+    }
+    return new Error(fallback);
+  }
+
+  // Últimos 30 dias, no máximo 100, mais recentes primeiro.
+  async getNotifications() {
+    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await supabase
+      .from('notifications')
+      .select('id, task_id, kind, title, body, published_at, read_at')
+      .gte('published_at', since)
+      .order('published_at', { ascending: false })
+      .limit(100);
+    if (error) throw this.notificationsError(error, 'Não foi possível carregar as notificações.');
+    return data || [];
+  }
+
+  async getUnreadNotificationCount() {
+    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const { count, error } = await supabase
+      .from('notifications')
+      .select('id', { count: 'exact', head: true })
+      .is('read_at', null)
+      .gte('published_at', since);
+    if (error) throw this.notificationsError(error, 'Não foi possível contar as notificações.');
+    return Math.min(count || 0, 100);
+  }
+
+  async markNotificationRead(id) {
+    const { error } = await supabase.rpc('mark_notification_read', { p_id: id });
+    if (error) throw this.notificationsError(error, 'Não foi possível marcar como lida.');
+  }
+
+  async markAllNotificationsRead() {
+    const { error } = await supabase.rpc('mark_all_notifications_read');
+    if (error) throw this.notificationsError(error, 'Não foi possível marcar todas como lidas.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Documentos (aba "Documentos"): clientes e links de documentos/procedimentos
+  // As tabelas são criadas por sql/ADICIONAR_MODULO_DOCUMENTOS.sql.
+  // ---------------------------------------------------------------------------
+  documentsError(error, fallback) {
+    console.error(fallback, error);
+    if (error?.code === '23505') return new Error('Já existe um cliente com esse nome.');
+    if (error?.code === '23514') return new Error('Confira os dados: o título é obrigatório e o link precisa começar com https://');
+    // Tabela ou função inexistente (migração ainda não aplicada)
+    if (['42P01', 'PGRST205', 'PGRST202'].includes(error?.code)) {
+      return new Error('Falta criar as tabelas de documentos no Supabase. Rode o arquivo sql/ADICIONAR_MODULO_DOCUMENTOS.sql.');
+    }
+    return new Error(fallback);
+  }
+
+  // Valida e normaliza a URL de um documento. Só aceita https.
+  normalizeDocumentUrl(raw) {
+    const value = String(raw || '').trim();
+    if (!value) throw new Error('Informe o link do documento.');
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      throw new Error('Link inválido. Cole o endereço completo, começando com https://');
+    }
+    if (parsed.protocol !== 'https:') throw new Error('O link precisa começar com https://');
+    return parsed.href;
+  }
+
+  mapDocumentClient(row) {
+    return { id: row.id, name: row.name, createdAt: row.created_at, updatedAt: row.updated_at };
+  }
+
+  mapDocumentLink(row) {
+    return {
+      id: row.id,
+      clientId: row.client_id,
+      linkType: row.link_type,
+      title: row.title,
+      description: row.description || '',
+      url: row.url,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async getDocumentsWorkspace() {
+    const [clientsRes, linksRes] = await Promise.all([
+      supabase.from('document_clients').select('*').order('name'),
+      supabase.from('document_links').select('*').order('title'),
+    ]);
+    const error = clientsRes.error || linksRes.error;
+    if (error) throw this.documentsError(error, 'Não foi possível carregar os documentos.');
+
+    const byName = (a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' });
+    return {
+      clients: (clientsRes.data || []).map((r) => this.mapDocumentClient(r)).sort((a, b) => byName(a.name, b.name)),
+      links: (linksRes.data || []).map((r) => this.mapDocumentLink(r)).sort((a, b) => byName(a.title, b.title)),
+    };
+  }
+
+  // Registra um evento de documentos no Histórico (não pertence a nenhuma tarefa).
+  async logDocument(action, description, { clientId = null, linkId = null, metadata = null } = {}) {
+    const currentUser = this.getCurrentUser();
+    const { error } = await supabase.from('audit_log').insert({
+      id: newId('aud'),
+      task_id: null,
+      document_client_id: clientId,
+      document_link_id: linkId,
+      action,
+      description,
+      actor_id: currentUser?.id,
+      actor_name: currentUser?.name || 'Sistema',
+      metadata,
+      created_at: new Date().toISOString(),
+    });
+    if (error) console.error('Erro ao registrar histórico de documentos:', error);
+  }
+
+  async createDocumentClient(name) {
+    const clean = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!clean) throw new Error('Informe o nome do cliente.');
+    const me = this.getCurrentUser();
+    const now = new Date().toISOString();
+
+    const { data, error } = await supabase
+      .from('document_clients')
+      .insert({ id: newId('dcli'), name: clean, created_by_id: me?.id, updated_by_id: me?.id, created_at: now, updated_at: now })
+      .select()
+      .single();
+    if (error) throw this.documentsError(error, 'Não foi possível cadastrar o cliente.');
+
+    await this.logDocument('CRIAÇÃO', `Cliente "${clean}" cadastrado em Documentos.`, {
+      clientId: data.id,
+      metadata: { clientName: clean },
+    });
+    return this.mapDocumentClient(data);
+  }
+
+  async updateDocumentClient(clientId, name) {
+    const clean = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!clean) throw new Error('Informe o nome do cliente.');
+
+    const { data: before, error: readError } = await supabase.from('document_clients').select('*').eq('id', clientId).maybeSingle();
+    if (readError) throw this.documentsError(readError, 'Não foi possível carregar o cliente.');
+    if (!before) throw new Error('Este cliente não existe mais.');
+    if (before.name === clean) return this.mapDocumentClient(before);
+
+    const me = this.getCurrentUser();
+    const { data, error } = await supabase
+      .from('document_clients')
+      .update({ name: clean, updated_by_id: me?.id, updated_at: new Date().toISOString() })
+      .eq('id', clientId)
+      .select()
+      .single();
+    if (error) throw this.documentsError(error, 'Não foi possível salvar o cliente.');
+
+    await this.logDocument('EDIÇÃO', `Cliente renomeado de "${before.name}" para "${clean}".`, {
+      clientId,
+      metadata: { clientName: clean, before: { name: before.name }, after: { name: clean } },
+    });
+    return this.mapDocumentClient(data);
+  }
+
+  // Exclui o cliente e arquiva os links dele. Devolve quantos links foram arquivados.
+  async deleteDocumentClient(clientId, clientName = '') {
+    const { data, error } = await supabase.rpc('soft_delete_document_client', { p_client_id: clientId });
+    if (error) throw this.documentsError(error, 'Não foi possível excluir o cliente.');
+    if (data === -1) return 0; // já estava excluído: nada a registrar
+
+    await this.logDocument(
+      'EXCLUSÃO',
+      `Cliente "${clientName}" excluído${data > 0 ? ` junto com ${data} link${data === 1 ? '' : 's'}` : ''}.`,
+      { clientId, metadata: { clientName, linksRemoved: data } }
+    );
+    return data;
+  }
+
+  async createDocumentLink({ clientId, linkType, title, url, description }) {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) throw new Error('Informe o título.');
+    if (!['documento', 'procedimento'].includes(linkType)) throw new Error('Tipo inválido.');
+    const cleanUrl = this.normalizeDocumentUrl(url);
+    const cleanDescription = String(description || '').trim() || null;
+    const me = this.getCurrentUser();
+    const now = new Date().toISOString();
+
+    const { data, error } = await supabase
+      .from('document_links')
+      .insert({
+        id: newId('dlnk'),
+        client_id: clientId,
+        link_type: linkType,
+        title: cleanTitle,
+        description: cleanDescription,
+        url: cleanUrl,
+        created_by_id: me?.id,
+        updated_by_id: me?.id,
+        created_at: now,
+        updated_at: now,
+      })
+      .select()
+      .single();
+    if (error) throw this.documentsError(error, 'Não foi possível salvar o link.');
+
+    const { data: client } = await supabase.from('document_clients').select('name').eq('id', clientId).maybeSingle();
+    const label = linkType === 'documento' ? 'Documento' : 'Procedimento';
+    await this.logDocument('CRIAÇÃO', `${label} "${cleanTitle}" adicionado ao cliente "${client?.name || ''}".`, {
+      clientId,
+      linkId: data.id,
+      metadata: { clientName: client?.name || '', linkTitle: cleanTitle, linkType, url: cleanUrl },
+    });
+    return this.mapDocumentLink(data);
+  }
+
+  async updateDocumentLink(linkId, { title, url, description }) {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) throw new Error('Informe o título.');
+    const cleanUrl = this.normalizeDocumentUrl(url);
+    const cleanDescription = String(description || '').trim() || null;
+
+    const { data: before, error: readError } = await supabase.from('document_links').select('*').eq('id', linkId).maybeSingle();
+    if (readError) throw this.documentsError(readError, 'Não foi possível carregar o link.');
+    if (!before) throw new Error('Este link não existe mais.');
+
+    const changes = [];
+    if (before.title !== cleanTitle) changes.push(`título de "${before.title}" para "${cleanTitle}"`);
+    if (before.url !== cleanUrl) changes.push('endereço do link');
+    if ((before.description || null) !== cleanDescription) changes.push('descrição');
+    if (changes.length === 0) return this.mapDocumentLink(before);
+
+    const me = this.getCurrentUser();
+    const { data, error } = await supabase
+      .from('document_links')
+      .update({ title: cleanTitle, url: cleanUrl, description: cleanDescription, updated_by_id: me?.id, updated_at: new Date().toISOString() })
+      .eq('id', linkId)
+      .select()
+      .single();
+    if (error) throw this.documentsError(error, 'Não foi possível salvar o link.');
+
+    const { data: client } = await supabase.from('document_clients').select('name').eq('id', before.client_id).maybeSingle();
+    const label = before.link_type === 'documento' ? 'Documento' : 'Procedimento';
+    await this.logDocument('EDIÇÃO', `${label} "${before.title}" (${client?.name || ''}) alterado: ${changes.join(', ')}.`, {
+      clientId: before.client_id,
+      linkId,
+      metadata: {
+        clientName: client?.name || '',
+        linkTitle: cleanTitle,
+        linkType: before.link_type,
+        before: { title: before.title, url: before.url, description: before.description },
+        after: { title: cleanTitle, url: cleanUrl, description: cleanDescription },
+      },
+    });
+    return this.mapDocumentLink(data);
+  }
+
+  async deleteDocumentLink(link, clientName = '') {
+    const { data, error } = await supabase.rpc('soft_delete_document_link', { p_link_id: link.id });
+    if (error) throw this.documentsError(error, 'Não foi possível excluir o link.');
+    if (data === false) return true; // já estava excluído
+
+    const label = link.linkType === 'documento' ? 'Documento' : 'Procedimento';
+    await this.logDocument('EXCLUSÃO', `${label} "${link.title}" excluído do cliente "${clientName}".`, {
+      clientId: link.clientId,
+      linkId: link.id,
+      metadata: { clientName, linkTitle: link.title, linkType: link.linkType, url: link.url },
+    });
+    return true;
   }
 
   async getAuditHistory(filters = {}) {

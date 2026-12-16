@@ -7,9 +7,10 @@ import { escapeHtml } from '../utils/markdown.js';
 const TABS = [
   { id: 'kanban', label: 'Tarefas', icon: 'layout-grid' },
   { id: 'audit', label: 'Histórico', icon: 'history' },
+  { id: 'documents', label: 'Documentos', icon: 'folder-open' },
 ];
 
-export function renderHeader({ currentTab, state, currentUser, pushEnabled = false }) {
+export function renderHeader({ currentTab, state, currentUser, unreadCount = 0, notificationCenterOpen = false }) {
   const openCount = (state.tasks || []).filter((t) => t.status !== 'Concluída').length;
 
   return `
@@ -20,22 +21,22 @@ export function renderHeader({ currentTab, state, currentUser, pushEnabled = fal
           <span class="hidden sm:inline font-extrabold text-sm tracking-tight">TaskHub</span>
         </div>
 
-        <nav class="flex items-center gap-1">
+        <nav class="pill-group flex items-center gap-1 min-w-0 overflow-x-auto" data-pill-group="nav" aria-label="Seções">
           ${TABS.map((tab) => {
             const active = currentTab === tab.id;
             return `
               <button
                 data-action="go-tab"
                 data-tab="${tab.id}"
-                class="px-3 py-1.5 rounded-lg text-[13px] flex items-center gap-2 ${
-                  active ? 'bg-slate-900 text-white font-bold' : 'text-slate-600 font-semibold hover:bg-slate-100'
-                }"
+                ${active ? 'aria-current="page"' : ''}
+                data-active="${active}"
+                class="pill-item shrink-0 px-2.5 sm:px-3 py-1.5 rounded-lg text-[13px] font-semibold text-slate-600 flex items-center gap-1.5 sm:gap-2 hover:bg-slate-100"
               >
                 <i data-lucide="${tab.icon}" class="w-4 h-4"></i>
                 <span>${tab.label}</span>
                 ${
                   tab.id === 'kanban'
-                    ? `<span class="font-mono text-[10px] px-1.5 rounded-full ${active ? 'bg-white/20' : 'bg-slate-200 text-slate-700'}">${openCount}</span>`
+                    ? `<span class="nav-count font-mono text-[10px] px-1.5 rounded-full">${openCount}</span>`
                     : ''
                 }
               </button>
@@ -45,13 +46,18 @@ export function renderHeader({ currentTab, state, currentUser, pushEnabled = fal
 
         <div class="ml-auto flex items-center gap-2.5">
           <button
-            data-action="toggle-push"
-            title="${pushEnabled ? 'Notificações ativadas · tocar para desativar' : 'Ativar notificações no celular'}"
-            class="w-8 h-8 rounded-lg flex items-center justify-center ${
-              pushEnabled ? 'text-[#E52521] bg-red-50 hover:bg-red-100' : 'text-slate-500 hover:bg-slate-100'
+            type="button"
+            data-action="toggle-notification-center"
+            aria-haspopup="dialog"
+            aria-expanded="${notificationCenterOpen}"
+            aria-label="${unreadCount > 0 ? `Notificações (${unreadCount} não lidas)` : 'Notificações'}"
+            title="Notificações"
+            class="relative w-8 h-8 rounded-lg flex items-center justify-center ${
+              notificationCenterOpen ? 'bg-slate-100 text-slate-900' : 'text-slate-500 hover:bg-slate-100'
             }"
           >
-            <i data-lucide="${pushEnabled ? 'bell' : 'bell-off'}" class="w-4 h-4"></i>
+            <i data-lucide="bell" class="w-4 h-4"></i>
+            <span id="notif-badge" class="${unreadCount > 0 ? '' : 'hidden'} absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#E52521] text-white text-[9px] font-bold flex items-center justify-center">${unreadCount > 99 ? '99+' : unreadCount}</span>
           </button>
           <div class="w-7 h-7 rounded-full bg-gradient-to-tr ${currentUser.avatar_bg || currentUser.avatarBg || 'from-slate-500 to-slate-600'} text-white font-bold text-[11px] flex items-center justify-center shrink-0">
             ${escapeHtml(currentUser.initials || '')}

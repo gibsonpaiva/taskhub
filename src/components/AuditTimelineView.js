@@ -16,6 +16,7 @@ const ACTIONS = [
   ['COMENTÁRIO', 'Comentário'],
   ['ANEXO', 'Anexo'],
   ['CRIAÇÃO', 'Criação'],
+  ['EXCLUSÃO', 'Exclusão'],
 ];
 
 const ACTION_STYLE = {
@@ -23,7 +24,20 @@ const ACTION_STYLE = {
   REATRIBUIÇÃO: 'bg-blue-100 text-blue-800',
   BLOQUEIO: 'bg-amber-100 text-amber-800',
   CONCLUSÃO: 'bg-emerald-100 text-emerald-800',
+  EXCLUSÃO: 'bg-red-100 text-red-800',
 };
+
+// Eventos da aba Documentos não pertencem a uma tarefa: o alvo vem do que foi gravado em metadata.
+function documentTarget(log) {
+  const isDoc = !log.task_id && (log.document_client_id || log.document_link_id || log.metadata?.clientName);
+  if (!isDoc) return null;
+  const meta = log.metadata || {};
+  if (meta.linkTitle) {
+    const kind = meta.linkType === 'procedimento' ? 'Procedimento' : 'Documento';
+    return `${kind}: ${meta.linkTitle} · ${meta.clientName || ''}`.trim();
+  }
+  return `Cliente: ${meta.clientName || ''}`.trim();
+}
 
 const selectCls = 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700';
 
@@ -82,7 +96,9 @@ export function renderAuditList({ state, filters = {} }) {
   // Transformar logs do formato V2 para o formato esperado pelo template
   const events = auditLogs.map((log) => {
     const task = taskMap[log.task_id] || { code: 'N/A', title: '' };
+    const docTarget = documentTarget(log);
     return {
+      docTarget,
       action: log.action,
       description: log.description,
       actorName: log.actor_name || 'Sistema',
@@ -100,7 +116,7 @@ export function renderAuditList({ state, filters = {} }) {
     if (action !== 'ALL' && ev.action !== action) return false;
     if (date && (ev.timestamp || '').slice(0, 10) !== date) return false;
     if (q) {
-      const haystack = [ev.description, ev.actorName, ev.taskCode, ev.taskTitle].join(' ').toLowerCase();
+      const haystack = [ev.description, ev.actorName, ev.taskCode, ev.taskTitle, ev.docTarget].join(' ').toLowerCase();
       if (!haystack.includes(q)) return false;
     }
     return true;
@@ -122,8 +138,12 @@ export function renderAuditList({ state, filters = {} }) {
             <p class="text-xs text-slate-800">${escapeHtml(ev.description)}</p>
             <p class="text-[11px] text-slate-500 mt-0.5">
               <strong class="text-slate-700">${escapeHtml(ev.actorName)}</strong> ·
-              <span data-action="open-task-detail" data-task-id="${ev.taskId}" class="font-mono font-bold hover:text-blue-600 cursor-pointer">${escapeHtml(ev.taskCode)}</span>
-              ${escapeHtml(ev.taskTitle)}
+              ${
+                ev.docTarget
+                  ? `<span data-action="go-tab" data-tab="documents" class="font-mono font-bold hover:text-blue-600 cursor-pointer">Documentos</span> ${escapeHtml(ev.docTarget)}`
+                  : `<span data-action="open-task-detail" data-task-id="${ev.taskId}" class="font-mono font-bold hover:text-blue-600 cursor-pointer">${escapeHtml(ev.taskCode)}</span>
+              ${escapeHtml(ev.taskTitle)}`
+              }
             </p>
           </div>
           <span class="font-mono text-[10.5px] text-slate-400 text-right shrink-0">${formatDateTime(ev.timestamp)}<br/>${timeAgo(ev.timestamp)}</span>

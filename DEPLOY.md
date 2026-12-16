@@ -77,7 +77,10 @@ Deve aparecer todos os arquivos, **EXCETO** o `.env` (que está no .gitignore).
    - **Output Directory:** `./` (deixar padrão)
 
 5. **Environment Variables:**
-   - ❌ **NÃO precisa adicionar!** As credenciais estão no código JS (chave pública)
+   - O site em si não precisa (a chave do Supabase no navegador é pública).
+   - ⚠️ As **notificações push** precisam destas variáveis (Settings → Environment Variables, ambiente Production):
+     `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `WEBHOOK_SECRET` e `CRON_SECRET`.
+   - Depois de salvar variáveis, faça um **Redeploy**. Passo a passo em `CONFIGURAR_PUSH.md`.
 
 6. **Deploy:**
    - Clique em **"Deploy"**
@@ -246,10 +249,10 @@ SELECT * FROM storage.buckets WHERE id = 'taskhub-uploads';
 
 ## 🎯 Próximos Passos (Futuro)
 
-- [ ] Adicionar autenticação de usuários (Supabase Auth)
-- [ ] Configurar RLS por usuário
-- [ ] Adicionar notificações em tempo real
-- [ ] PWA (Progressive Web App)
+- [x] Autenticação de usuários (Supabase Auth)
+- [x] PWA e notificações push (veja `CONFIGURAR_PUSH.md`)
+- [ ] Configurar RLS por usuário nas tarefas
+- [ ] Atualização em tempo real da tela (Supabase Realtime)
 - [ ] Dark mode
 - [ ] Internacionalização (i18n)
 

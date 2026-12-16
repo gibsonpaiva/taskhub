@@ -16,7 +16,11 @@ Gestão de tarefas da equipe com Supabase: um quadro, poucos cliques, histórico
 - **Histórico completo:** Auditoria de todas as ações (quem fez o quê e quando)
 - **Filtros:** Busque por texto, responsável ou prioridade
 - **Modo lista/quadro:** Alterne entre visualizações
+- **Documentos:** Pastas por cliente com links do SharePoint, separados em Documentos e Procedimentos
+- **Lembretes de prazo:** aviso 1 hora e 30 minutos antes do prazo, só para o responsável (horário de Brasília)
+- **Central de notificações:** o sino mostra as notificações recentes, com contador de não lidas
 - **Atalhos de teclado:** Produtividade máxima
+- **Movimento estilo iOS:** pílula deslizante nas abas e filtros, troca de aba com deslize lateral, modais que sobem como "sheet" no celular (`src/utils/motion.js` e `style.css`). Respeita a opção do sistema "reduzir movimento"
 
 ## 🚀 Como usar
 
@@ -39,6 +43,27 @@ Digite e aperte `⌘/Ctrl + Enter` para enviar.
 
 ### **Histórico:**
 Aba própria, filtrável por colaborador, data, tipo de ação e texto livre.
+
+### **Prazo:**
+O prazo tem **data e hora** e é obrigatório em tarefa nova. O horário é sempre o de **Brasília** (America/Sao_Paulo), qualquer que seja o fuso do aparelho. Na inclusão rápida (título + Enter) o formulário completo abre com o título já preenchido, para você confirmar o prazo. Prazos antigos em texto livre (ex.: "Hoje, 18:00") continuam sendo exibidos e passam a valer quando forem editados.
+
+### **Notificações e lembretes:**
+- O **sino** abre a central: notificações dos últimos 30 dias (até 100), com contador de não lidas, "Marcar todas como lidas" e clique para abrir a tarefa.
+- Entram na central: **tarefa nova** (todos recebem) e **lembretes de prazo** (1 hora e 30 minutos antes, só o responsável atual).
+- Sem lembrete para tarefa concluída, excluída ou cujo horário do lembrete já passou. Mudar prazo ou responsável recalcula os lembretes futuros; os já enviados continuam na central.
+- No rodapé da central fica o botão **Notificações neste aparelho**, que liga/desliga o push (aviso com o app fechado). A central funciona mesmo com o push desligado.
+- Como funciona e como configurar: veja `CONFIGURAR_PUSH.md`.
+
+### **Documentos:**
+Aba ao lado de Histórico, com duas caixas: **Documentos** e **Procedimentos**.
+- Cada cliente tem uma pasta (envelope) em cada caixa. Passe o mouse para ver a animação e clique para abrir.
+- Dentro da pasta ficam os links. Clique no título para abrir o link em uma nova aba.
+- **Novo cliente** cadastra o cliente (nas duas caixas). O lápis renomeia e a lixeira exclui o cliente e os links dele.
+- **Adicionar documento/procedimento** pede título, link (precisa começar com `https://`) e descrição opcional.
+- A busca encontra o nome do cliente ou o título do link e abre a pasta correspondente.
+- Todo usuário logado pode cadastrar, editar e excluir. Cada ação aparece no Histórico.
+- Os clientes de Documentos são cadastrados à parte; não vêm do campo "cliente" das tarefas.
+- A exclusão é "de leve" (preenche `deleted_at`), então o registro no Histórico continua legível.
 
 ## ⌨️ Atalhos
 
@@ -68,6 +93,10 @@ cd taskhub
 1. Crie um projeto no [Supabase](https://app.supabase.com)
 2. Execute os scripts SQL do arquivo `SUPABASE_SETUP.md`
 3. Crie o bucket `taskhub-uploads` (público)
+4. Para a aba Documentos, rode também `sql/ADICIONAR_MODULO_DOCUMENTOS.sql` no SQL Editor (pode rodar mais de uma vez; não altera dados existentes)
+5. Para lembretes e central de notificações, rode `sql/ADICIONAR_LEMBRETES_NOTIFICACOES.sql` e depois `sql/AGENDAR_LEMBRETES_CRON.sql` (veja `CONFIGURAR_PUSH.md`)
+
+> O app local e a Vercel usam o **mesmo** Supabase (URL e chave estão em `src/services/supabaseClient.js`). Rodar o SQL ou cadastrar dados no `localhost` vale para produção também.
 
 ### **3. Configure as variáveis de ambiente:**
 
@@ -96,7 +125,7 @@ Abre em `http://localhost:5176`
 4. Clique em **Deploy**
 5. Pronto! ✨
 
-**Não precisa configurar variáveis de ambiente na Vercel** porque as credenciais estão direto no código JavaScript (chave pública).
+O site em si não precisa de variáveis (a chave do Supabase no navegador é pública). **As notificações push precisam**: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `WEBHOOK_SECRET` e `CRON_SECRET`. Veja `CONFIGURAR_PUSH.md`.
 
 ### **Opção 2: Via Vercel CLI**
 
@@ -122,10 +151,16 @@ taskhub/
 ├── style.css                     # Estilos e animações
 ├── server.py                     # Servidor Python (dev local)
 ├── vercel.json                   # Configuração Vercel (prod)
+├── sw.js                         # Service Worker (push e abertura da tarefa)
+├── api/                          # Funções da Vercel (envio de push)
+│   ├── notify-task-created.js    # Push de tarefa nova (webhook do Supabase)
+│   ├── dispatch-due-notifications.js  # Push dos lembretes (chamada pelo Supabase Cron)
+│   └── _lib/push.js              # Código compartilhado de envio
 ├── .env                          # Credenciais (NÃO COMMITAR)
 ├── .env.example                  # Template de credenciais
 ├── .gitignore                    # Arquivos ignorados pelo Git
 ├── SUPABASE_SETUP.md            # Instruções de setup do banco
+├── sql/                          # Scripts SQL (ex.: ADICIONAR_MODULO_DOCUMENTOS.sql)
 └── src/
     ├── main.js                   # App principal
     ├── services/
@@ -135,9 +170,13 @@ taskhub/
     │   ├── KanbanView.js
     │   ├── TaskDetailModal.js
     │   ├── NewTaskModal.js
-    │   └── AuditTimelineView.js
+    │   ├── AuditTimelineView.js
+    │   ├── NotificationCenter.js # Central de notificações (sino)
+    │   ├── DocumentsView.js      # Aba Documentos (pastas/envelopes)
+    │   └── DocumentModal.js      # Formulários de cliente e link
     └── utils/                    # Utilitários
-        └── markdown.js
+        ├── markdown.js
+        └── motion.js             # Pílula deslizante e transição entre abas
 ```
 
 ---
